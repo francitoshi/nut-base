@@ -3,9 +3,13 @@ THE CHANNEL PACKAGE CONSTITUTION
 ======================================================================
 Design rules of io.github.francitoshi.nut.base.commons.concurrent.channel.
 
-The package provides Go-style channels built on plain JDK BlockingQueue
-implementations (a POISON element helps where the queue alone cannot
-express closing). The package grew closeable/non-closeable pairs,
+The package provides Go-style channels built on hand-rolled engines: an
+ArrayDeque guarded by one ReentrantLock per engine (Buffered, Unlimited,
+Conflated), plus a SynchronousQueue-based rendezvous for the unbuffered
+variant, where a POISON value and tracked writers reach the parked
+hand-off threads. Closing support (a POISON element, tracked writers, ...)
+helps where the queue alone cannot express closing. The package grew
+closeable/non-closeable pairs,
 capability interfaces and extra variants; these rules fix the
 vocabulary so the implementation can stay as simple as the rules
 allow. When code and rules disagree, one of the two must change: the
@@ -33,16 +37,20 @@ R2. EVERY CHANNEL IS CLOSEABLE, AND ONLY THE PRODUCER CLOSES
 R3. FOUR BASIC TYPES
     - UnbufferedChannel  rendezvous: put() blocks until a get() takes
       the value, and vice versa. Direct hand-off between threads
-      (SynchronousQueue).
+      (a SynchronousQueue; parked writers tracked and interrupted,
+      parked readers poked with a POISON value on close).
     - BufferedChannel    fixed capacity N: at most N elements in
-      transit; put() blocks while the buffer is full
-      (ArrayBlockingQueue).
+      transit; put() blocks while the buffer is full (an ArrayDeque
+      under one ReentrantLock with notFull/notEmpty/drained conditions;
+      no POISON).
     - UnlimitedChannel   no capacity limit: put() never blocks for
-      room, memory grows with unconsumed data (LinkedBlockingQueue).
+      room, memory grows with unconsumed data (an ArrayDeque under one
+      ReentrantLock; no POISON).
     - ConflatedChannel   keeps only the N last elements: when new
       elements arrive, the oldest pending ones are dropped. N is
       configurable (a sliding window); conflated() is N = 1, so only
-      the latest value is retained.
+      the latest value is retained (an ArrayDeque under one
+      ReentrantLock; no POISON).
     Factories: Channel.unbuffered(), Channel.buffered(n),
     Channel.unlimited(), Channel.conflated(), and Channel.of(capacity)
     dispatching 0 -> unbuffered, >0 -> buffered, UNLIMITED -> unlimited.
@@ -129,10 +137,24 @@ IMPLEMENTATION NOTES (derived, not independent rules)
 - null is never a channel element: it is reserved as the get() signal
   (interruption or end of channel). put(null) is rejected.
 
-- Closing is implemented with JDK BlockingQueues plus a POISON element
-  where the queue alone cannot wake blocked readers. The POISON is a
-  private implementation detail of each engine, never visible through
-  the API.
+- Closing is implemented per engine. The lock-based engines (Buffered,
+  Unlimited, Conflated) mark the channel closed under their engine lock
+  and wake their waiters with signalAll, so no POISON is needed there.
+  The rendezvous engine (Unbuffered) tracks its parked writers and
+  interrupts them, and pokes parked readers with a POISON value handed
+  through the SynchronousQueue. The POISON is a private implementation
+  detail of that engine, never visible through the API.
+
+- The lock-based engines have no shared-lock alternative that is faster: a
+  lock-free engine (ConcurrentLinkedQueue storage, a Semaphore for room,
+  an AtomicInteger for the puts in flight and a SynchronousQueue wake
+  channel for parked readers — same API, no monitor on the hot path) was
+  tried in 2026-12 and measured 2-3x SLOWER than the lock-based
+  BufferedChannel in the channel benchmark (1x1 0.83x, 2x8 0.44x, 8x2
+  0.63x, 8x8 0.34x), because the per-message accounting (two counter RMWs
+  per wait cycle, the room CAS and the SynchronousQueue rendezvous per
+  delivered message) costs more than the uncontended engine lock. Don't
+  propose it again without a profiler saying otherwise.
 
 - Consequences of R2 for the current tree: ChannelCloser,
   CloseableChannel and the Closeable* subclasses are deleted (clean

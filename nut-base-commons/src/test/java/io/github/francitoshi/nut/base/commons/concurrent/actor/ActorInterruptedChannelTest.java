@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>
  * The <em>producer</em> side is different since the mailbox contract: a
  * producer's own interruption does not abort its put nor close the channel
- * (see {@code doc/actor-framework.md} R1) — the producer keeps waiting and
+ * (see {@code doc/actor-rules.txt} R1) — the producer keeps waiting and
  * the message is delivered when there is room, so the reader-side zombie
  * scenario is the only one these tests exercise through a real close.
  */

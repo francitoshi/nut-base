@@ -288,6 +288,22 @@ MECHANISMS INVENTORY
   the actor lock is off the producer path and off the steady-state
   consumer path.
 
+EXPERIMENTS TRIED
+
+- actor2 (2026-12, experimental sibling package, removed after the
+  verdict): per-actor mailbox channel with dedicated always-running
+  virtual workers — one worker per message ramped lazily (an AtomicInteger
+  compared against the configured thread count), no shared pool, workers
+  never returned. Benchmarked against this package on Java 25 virtual
+  threads: single-worker hot path ~15-19% slower, cores-parallel drain and
+  1000-actor spawn lifecycle a tie, 10-actor forwarding chain ~13-22%
+  faster, sleep-10ms input/output workload at the same workers/sleep
+  ceiling in both (medians of 5 per scenario). With platform threads the
+  always-running workers were ~2x slower on chains. Verdict: no
+  substantial performance gain to justify the switch; the shared pool
+  with permanent + rush workers stays. See the git history of the removed
+  actor2 package for the implementation and the benchmark.
+
 VERIFICATION
 
 - nut-base-commons test suite, in particular the actor package's race

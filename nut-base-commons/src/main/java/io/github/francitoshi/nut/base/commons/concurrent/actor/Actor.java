@@ -23,6 +23,24 @@ import java.util.logging.Logger;
  * Provides common lifecycle state, exception handling, and the
  * {@link Linkable} / {@link ActorLifecycle} contract.
  *
+ * <p>
+ * <strong>Tried and rejected (2026-12): per-actor dedicated always-running
+ * virtual workers.</strong> An experimental package (removed since) replaced
+ * the shared pool with permanent/rush workers of {@link AsyncActor} by a
+ * private mailbox channel per actor with dedicated virtual workers, ramped
+ * lazily (one worker per message, an atomic counter compared against the
+ * configured thread count) and never returned to any pool. Benchmarked
+ * against this implementation on Java 25 virtual threads (single-worker,
+ * cores-parallel, 10-actor forwarding chain, 1000-actor spawn lifecycle and
+ * sleep-10ms input/output scenarios, medians of 5), it showed no substantial
+ * improvement that would justify the switch: the single-worker hot path
+ * measured ~15–19% <em>slower</em>, the concurrent-drain and spawn-lifecycle
+ * scenarios were a tie, forwarding chains measured ~13–22% faster, and
+ * wait-heavy workloads reached the same workers/sleep ceiling in both
+ * designs; with platform threads the always-running workers were ~2x slower
+ * on chains. The shared-pool design therefore stays; the experiment is kept
+ * in the git history for reference.
+ *
  * @param <M> the type of messages this actor processes
  */
 public abstract class Actor<M> implements Consumer<M>, Linkable
