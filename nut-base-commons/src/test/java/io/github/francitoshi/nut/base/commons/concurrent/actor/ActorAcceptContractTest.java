@@ -155,7 +155,7 @@ class ActorAcceptContractTest
             List<Integer> received = new CopyOnWriteArrayList<>();
             CountDownLatch gate = new CountDownLatch(1);
             CountDownLatch delivered = new CountDownLatch(3);
-            MultiActor<Integer> actor = new MultiActor<Integer>(hub, 2, 8)
+            AsyncActor<Integer> actor = new AsyncActor<Integer>(hub, 2, 8)
             {
                 @Override
                 protected void receive(Integer m)

@@ -14,13 +14,34 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * Abstract async actor flavor: provides the shared channel, worker
- * infrastructure, and shutdown machine used by {@link SingleActor} and
- * {@link MultiActor}.
+ * Async actor flavor: one permanent worker that parks on the channel and
+ * drains every message it receives, plus temporary "rush" workers that are
+ * started on demand (up to the configured thread count) and return to the
+ * pool once the channel is drained. With {@code threads == 1} the actor is
+ * fully sequenced; with {@code threads >= 2} up to that many messages are
+ * processed concurrently. This is the single async flavor of the package:
+ * the former {@code SingleActor} / {@code MultiActor} split was removed
+ * because the two flavors were literally identical apart from the thread
+ * count they passed to this constructor.
+ * <p>
+ * Thread demand: {@code threads}.
+ * <p>
+ * Instantiate it as an anonymous or named subclass and implement
+ * {@link #receive(Object)} (and optionally {@link #terminate()}), e.g.:
+ * <pre>{@code
+ * Actor<String> a = new AsyncActor<String>(hub, 4, 0)
+ * {
+ *     @Override
+ *     protected void receive(String m)
+ *     {
+ *         ...
+ *     }
+ * };
+ * }</pre>
  *
  * @param <M> the message type
  */
-abstract class AsyncActor<M> extends Actor<M>
+public abstract class AsyncActor<M> extends Actor<M>
 {
     private static final Logger LOG = Logger.getLogger(AsyncActor.class.getName());
 
@@ -76,7 +97,7 @@ abstract class AsyncActor<M> extends Actor<M>
      */
     private static final long IN_TRANSIT_SLICE_MILLIS = 2;
 
-    protected AsyncActor(ActorHub actorHub, int threads, int queueSize)
+    public AsyncActor(ActorHub actorHub, int threads, int queueSize)
     {
         super(actorHub);
         this.threads = threads;
@@ -317,12 +338,23 @@ abstract class AsyncActor<M> extends Actor<M>
     }
 
     /**
-     * The permanent worker loop. Subclasses drain the channel and hand back to
-     * {@link #workerDone(boolean)} afterwards; the worker stays parked between
-     * messages instead of yielding its thread back to the pool, so the Actor
-     * always has a reader ready.
+     * The permanent worker loop: drains the channel, blocking between
+     * messages so a live reader is always parked for (possibly rendezvous)
+     * channels, and hands back to {@link #workerDone(boolean)} afterwards.
+     * The worker stays parked between messages instead of yielding its
+     * thread back to the pool, so the Actor always has a reader ready.
      */
-    protected abstract void permanentLoop();
+    protected void permanentLoop()
+    {
+        try
+        {
+            drainWhileRegistered();
+        }
+        finally
+        {
+            workerDone(true);
+        }
+    }
 
     // -----------------------------------------------------------------
     // Drain

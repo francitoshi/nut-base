@@ -15,7 +15,8 @@ import java.util.concurrent.TimeUnit;
  * and forwards the entire batch as a single {@code List<T>} message.
  * <p>
  * It is a {@link LinkableActor} whose worker is a single-threaded actor (like
- * {@link SingleActor}): a single thread owns the read loop, and the read loop
+ * an {@link AsyncActor} with {@code threads == 1}): a single thread owns the
+ * read loop, and the read loop
  * is the one inherited from the async actor machinery, so it reuses the hub's
  * thread-demand semantics. The thread stays parked between batches, keeping a
  * ready reader on the channel at all times; a timed read only bounds the time

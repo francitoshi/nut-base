@@ -39,12 +39,12 @@ class ActorShutdownWhenEmptyRaceTest
     {
         for (int i = 0; i < 200; i++)
         {
-            // SingleActor + buffered channel: the message may still be queued
+            // single-worker AsyncActor + buffered channel: the message may still be queued
             // or in processing when shutdown(true) runs.
             raceShutdownWithLastMessage("single-buffered", hub -> Actor.create(hub, 1, 4,
                     m -> { }, null, null));
 
-            // MultiActor + buffered channel: rush-worker path (workerDone).
+            // multi-worker AsyncActor + buffered channel: rush-worker path (workerDone).
             raceShutdownWithLastMessage("multi-buffered", hub -> Actor.create(hub, 2, 4,
                     m -> { }, null, null));
 

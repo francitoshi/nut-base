@@ -78,7 +78,8 @@ R2. N THREADS IS A CEILING, NOT A GUARANTEE
     (counters.first > 1, i.e. there is a backlog worth parallelising).
 
     Enforced by. AsyncActor.accept: the rush start only fires on backlog;
-    MultiActor/SingleActor share the machinery through AsyncActor.
+    AsyncActor is the single async flavour (the former SingleActor/MultiActor
+    split was removed: both were identical apart from the thread count).
 
 R3. THE PERMANENT WORKER MUST ALWAYS START, AND MUST NEVER CAPTURE THE CALLER
     The permanent worker is the actor's safety net: it must start
@@ -131,7 +132,7 @@ R4. DELIVERY-OR-THROW
 
 R5. ORDERING: FIFO BY ENQUEUE ORDER, NOTHING MORE, NOTHING LESS
     Messages are processed in the order they ENTERED THE MAILBOX. For a
-    single-worker actor (SingleActor, BatchActor) that is full sequencing:
+    single-worker actor (threads == 1, BatchActor) that is full sequencing:
     one message at a time, start and completion order identical.
     Multi-worker actors (declared threads > 1) preserve dequeue order but
     process concurrently: completion order is unspecified — that is their
@@ -249,10 +250,11 @@ THE FLAVOURS
 
 - SynchronousActor: 0 workers — runs in the caller; sequential per
   caller; the producer IS the worker (R1 exemption).
-- SingleActor: 1 permanent worker; full sequencing; producer enqueues
-  only.
-- MultiActor: 1 permanent + up to N-1 rush; dequeue order with concurrent
-  completion; producer enqueues only.
+- AsyncActor: 1 permanent worker; with threads == 1 full sequencing
+  (producer enqueues only); with threads > 1 one permanent + up to N-1
+  rush, dequeue order with concurrent completion (producer enqueues only).
+  (The former SingleActor/MultiActor split was removed — identical apart
+  from the thread count.)
 - BatchActor: 1 permanent drainer; batches of maxSize / maxWait; producer
   enqueues only.
 - PipeActor / FilterActor / FanOutActor / PipelineActor: wrap an inner

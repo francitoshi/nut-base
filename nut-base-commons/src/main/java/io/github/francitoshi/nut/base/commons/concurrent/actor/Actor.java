@@ -18,7 +18,7 @@ import java.util.logging.Logger;
 
 /**
  * Abstract base for all actor flavors ({@link SynchronousActor},
- * {@link SingleActor}, {@link MultiActor}).
+ * {@link AsyncActor}).
  * <p>
  * Provides common lifecycle state, exception handling, and the
  * {@link Linkable} / {@link ActorLifecycle} contract.
@@ -70,8 +70,9 @@ public abstract class Actor<M> implements Consumer<M>, Linkable
      * hub configuration, wiring the given callbacks into its message handling.
      * <p>
      * Selects {@link SynchronousActor} when {@code threads == 0}, the hub is
-     * {@code null}, or the hub is synchronous; {@link SingleActor} when
-     * {@code threads == 1}; {@link MultiActor} when {@code threads >= 2}.
+     * {@code null}, or the hub is synchronous; the async flavor
+     * {@link AsyncActor} (one permanent worker plus temporary rush workers)
+     * when {@code threads >= 1}.
      * <p>
      * The returned actor is a concrete flavor whose {@link #receive} delegates
      * to {@code onMessage}, {@link #terminate} to {@code onTerminate} (when
@@ -124,29 +125,9 @@ public abstract class Actor<M> implements Consumer<M>, Linkable
                 }
             };
         }
-        else if (threads == 1)
-        {
-            actor = new SingleActor<M>(hub, queueSize)
-            {
-                @Override
-                protected void receive(M m)
-                {
-                    onMessage.accept(m);
-                }
-
-                @Override
-                protected void terminate()
-                {
-                    if (onTerminate != null)
-                    {
-                        onTerminate.run();
-                    }
-                }
-            };
-        }
         else
         {
-            actor = new MultiActor<M>(hub, threads, queueSize)
+            actor = new AsyncActor<M>(hub, threads, queueSize)
             {
                 @Override
                 protected void receive(M m)

@@ -37,7 +37,8 @@ class ProxyActorHubTest
     }
 
     /**
-     * A composable unit that owns a {@link SingleActor}, a {@link MultiActor}
+     * A composable unit that owns a single-worker {@link AsyncActor}, a
+     * multi-worker {@link AsyncActor}
      * and the {@link ProxyActorHub} they are created against. The members are
      * initialized in the field declarations, before the constructor runs, so
      * the actors start as pending in the proxy and migrate to the real
@@ -49,7 +50,7 @@ class ProxyActorHubTest
 
         final ProxyActorHub proxyActorHub = new ProxyActorHub();
 
-        final SingleActor<String> singleActor = new SingleActor<String>(proxyActorHub, 0)
+        final AsyncActor<String> singleActor = new AsyncActor<String>(proxyActorHub, 1, 0)
         {
             @Override
             protected void receive(String m)
@@ -58,7 +59,7 @@ class ProxyActorHubTest
             }
         };
 
-        final MultiActor<String> multiActor = new MultiActor<String>(proxyActorHub, 2, 0)
+        final AsyncActor<String> multiActor = new AsyncActor<String>(proxyActorHub, 2, 0)
         {
             @Override
             protected void receive(String m)

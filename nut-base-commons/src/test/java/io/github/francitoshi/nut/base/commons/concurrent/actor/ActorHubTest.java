@@ -389,7 +389,7 @@ class ActorHubTest
             assertEquals(1, h.getCorePoolSize());
             assertEquals(2, h.getMaximumPoolSize());
 
-            // a heavy MultiActor raises the maximum to its summed demand
+            // a heavy multi-worker AsyncActor raises the maximum to its summed demand
             Actor<String> b = h.actor(2, 0, s -> {});
             assertEquals(2, h.getCorePoolSize());
             assertEquals(2, h.getMaximumPoolSize());
@@ -404,7 +404,7 @@ class ActorHubTest
     {
         try (ActorHub h = new ActorHub(0, 2, 1000))
         {
-            // 2 SingleActors demand exactly the ceiling of 2
+            // 2 single-worker AsyncActors demand exactly the ceiling of 2
             h.actor(s -> {});
             h.actor(s -> {});
             assertEquals(2, h.getCorePoolSize());
@@ -417,7 +417,7 @@ class ActorHubTest
     {
         try (ActorHub h = new ActorHub(0, 2, 1000))
         {
-            // 6 SingleActors demand 6 threads: the ceiling rises to exactly the
+            // 6 single-worker AsyncActors demand 6 threads: the ceiling rises to exactly the
             // number of async Actors (never above), not to maxThreads
             for (int i = 0; i < 6; i++)
             {
