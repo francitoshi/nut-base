@@ -1,4 +1,4 @@
-//NUT Base (NUT Utility Toolkit Base) - generic pure java 8 library
+//NUT Base (NUT Utility Toolkit Base) - generic pure java 17 library
 //This is the root project: it holds no sources, only the configuration shared by the modules.
 
 allprojects
@@ -32,27 +32,29 @@ subprojects
         testImplementation 'org.mapdb:mapdb:3.1.0'
     }
 
-    java 
+    java
     {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
         withSourcesJar()
         withJavadocJar()
     }
 
-    // javadoc runs on the toolchain JDK, where the standard @implSpec tag is
-    // not registered by default for a -source 8 build
     javadoc
     {
         options.tags << 'implSpec:a:Implementation Specification:'
     }
 
-    test 
+    test
     {
         useJUnitPlatform()
         {
             excludeTags 'slow','integration','benchmark'
         }
+
+        // some tests reach JDK internals via reflection, which the strong
+        // module encapsulation introduced in Java 9+ forbids by default
+        jvmArgs '--add-opens', 'java.base/java.lang=ALL-UNNAMED'
 
 //        testLogging { events 'started' }
 
@@ -75,6 +77,28 @@ subprojects
         options.encoding = 'UTF-8'
 //        options.compilerArgs += ['-Xlint']
 //        options.deprecation = true  //does not allow to use deprecated classes or methods
+    }
+
+    tasks.register('benchmark', Test)
+    {
+        //runs only @Tag("benchmark") tests: ./gradlew :module:benchmark
+        group = 'verification'
+        description = 'Runs the benchmark-tagged tests (JMH-less micro benchmarks).'
+        testClassesDirs = sourceSets.test.output.classesDirs
+        classpath = sourceSets.test.runtimeClasspath
+        useJUnitPlatform()
+        {
+            includeTags 'benchmark'
+        }
+        jvmArgs '--add-opens', 'java.base/java.lang=ALL-UNNAMED'
+        jvmArgs '-Xms2g', '-Xmx2g'
+        maxParallelForks = 1
+        outputs.upToDateWhen { false }
+        testLogging
+        {
+            events 'skipped', 'failed'
+            showStandardStreams = true
+        }
     }
 
     publishing

@@ -1,0 +1,334 @@
+================================================================================
+ESPECIFICACION: SWISS TABLE EN JAVA (SwissTable + SwissMap<K,V> + SwissSet<K>)
+================================================================================
+
+1. OBJETIVO Y ALCANCE
+---------------------
+- Tabla hash de direccionamiento abierto con "bytes de control" y comparacion
+  por grupos de 16 (diseno de Abseil flat_hash_map / hashbrown).
+- Una unica clase nucleo (SwissTable, final) con todo el algoritmo.
+- SwissMap<K,V> extends AbstractMap<K,V> y SwissSet<K> extends AbstractSet<K>
+  son envoltorios finos sobre el nucleo.
+- Sin concurrencia. Iteradores fail-fast (modCount).
+- Claves: no se admite null (Objects.requireNonNull). Valores del Map: null permitido.
+
+
+2. CONSTANTES
+-------------
+GROUP      = 16                    // ancho de grupo
+EMPTY      = (byte) 0x80  (-128)   // 1000 0000  slot libre, nunca usado (o liberado de forma segura)
+DELETED    = (byte) 0xFE  (-2)     // 1111 1110  tombstone
+FULL       = cualquier byte con bit alto a 0 (0..127) = H2 de la clave guardada
+MIN_CAP    = 16                    // capacidad minima (potencia de 2, >= GROUP)
+MAX_LOAD   = 7/8                   // growth(cap) = cap - cap/8   (16 -> 14, 32 -> 28 ...)
+
+Propiedad clave de la codificacion: "slot vacio o borrado" <=> byte < 0
+                                    "slot lleno"             <=> byte >= 0
+
+
+3. FUNCION HASH
+---------------
+hashCode() de Java tiene mala dispersion, por lo que se aplica siempre un
+finalizer (fmix32 de MurmurHash3):
+
+    static int hash(Object k) {
+        int h = k.hashCode();
+        h ^= h >>> 16;
+        h *= 0x85ebca6b;
+        h ^= h >>> 13;
+        h *= 0xc2b2ae35;
+        h ^= h >>> 16;
+        return h;
+    }
+
+Particion del hash de 32 bits:
+    H2 = h & 0x7F          // 7 bits bajos -> etiqueta guardada en ctrl[]
+    H1 = h >>> 7           // 25 bits altos -> posicion inicial
+
+    pos inicial = H1 & mask
+
+Limite: con 25 bits de H1, la capacidad maxima util es 2^25. Si se quiere mas,
+usar un hash de 64 bits (long) y tomar H1 de los bits altos y H2 de los bajos.
+
+
+4. ESTRUCTURA DE DATOS
+----------------------
+    byte[]   ctrl;      // longitud = capacity + GROUP
+    Object[] keys;      // longitud = capacity
+    Object[] vals;      // longitud = capacity, o null si es un Set
+    int capacity;       // potencia de 2, >= 16
+    int mask;           // capacity - 1
+    int size;           // elementos llenos
+    int growthLeft;     // cuantos slots EMPTY se pueden consumir antes de crecer/rehash
+    int modCount;       // para fail-fast
+
+Estado inicial: ctrl lleno de EMPTY, keys/vals a null,
+                size = 0, growthLeft = capacity - capacity/8.
+
+4.1 Bytes clonados (para lecturas no alineadas sin partir el grupo)
+-------------------------------------------------------------------
+Los primeros GROUP bytes de ctrl se replican al final:
+
+    ctrl[capacity + j] == ctrl[j]     para j = 0 .. GROUP-1
+
+Toda escritura en ctrl[i] debe pasar por un unico metodo:
+
+    void setCtrl(int i, byte v) {
+        ctrl[i] = v;
+        ctrl[((i - GROUP) & mask) + GROUP] = v;   // si i >= 16 escribe en el propio i (inocuo)
+    }
+
+Asi un grupo que empieza en cualquier pos (0..capacity-1) lee
+ctrl[pos .. pos+15] sin salirse del array y viendo el "wrap-around" correcto.
+
+El slot logico al que corresponde el bit b del grupo que empieza en pos es:
+
+    idx = (pos + b) & mask
+
+
+5. OPERACIONES DE GRUPO (version escalar, para validar correccion)
+------------------------------------------------------------------
+Todas devuelven un int con 16 bits utiles: el bit b esta a 1 si el byte
+ctrl[pos + b] cumple la condicion.
+
+    int matchH2(int pos, byte h2):           ctrl[pos+b] == h2
+    int matchEmpty(int pos):                 ctrl[pos+b] == EMPTY
+    int matchEmptyOrDeleted(int pos):        ctrl[pos+b] < 0
+
+Iterar bits de una mascara m:
+    while (m != 0) { int b = Integer.numberOfTrailingZeros(m); ...; m &= m - 1; }
+
+5.1 Optimizacion SWAR (opcional, 8 bytes por paso con long)
+-----------------------------------------------------------
+Leer con VarHandle (MethodHandles.byteArrayViewVarHandle(long[].class, LITTLE_ENDIAN)).
+Constantes: LSBS = 0x0101010101010101L, MSBS = 0x8080808080808080L.
+
+    matchH2:          x = word ^ (LSBS * h2);  r = (x - LSBS) & ~x & MSBS
+                      (puede dar falsos positivos; no importa, luego se compara la clave)
+    matchEmpty:       r = (word & ~(word << 6)) & MSBS      // bit7=1 y bit1=0
+    matchEmptyOrDel:  r = word & MSBS
+    matchFull:        r = ~word & MSBS
+
+Un grupo de 16 = dos lecturas de 8 bytes. Con Vector API (jdk.incubator.vector)
+se puede hacer una sola comparacion de 16 bytes (ByteVector.SPECIES_128).
+
+
+6. SONDEO (PROBE SEQUENCE)
+--------------------------
+Sondeo triangular con saltos multiplos de GROUP:
+
+    pos  = H1 & mask
+    step = 0
+    loop:
+        procesar grupo en pos
+        step += GROUP
+        pos   = (pos + step) & mask
+
+Offsets acumulados respecto al inicio: 0, 16, 48, 96, 160 ...
+Con capacity potencia de 2 visita todos los grupos antes de repetir.
+Los grupos NO estan alineados a 16: la ventana empieza exactamente en pos.
+
+
+7. BUSQUEDA: int find(Object key, int h)
+----------------------------------------
+    h2 = (byte)(h & 0x7F)
+    pos = (h >>> 7) & mask ; step = 0
+    loop:
+        m = matchH2(pos, h2)
+        for cada bit b en m:
+            idx = (pos + b) & mask
+            if (keys[idx] == key || keys[idx].equals(key)) return idx
+        if matchEmpty(pos) != 0 return -1      // hay un EMPTY: la clave no puede estar mas adelante
+        step += GROUP ; pos = (pos + step) & mask
+
+Nota: comparar primero por referencia (==) y luego equals().
+
+
+8. INSERCION: int findOrPrepareInsert(Object key, int h)
+--------------------------------------------------------
+Hace UN solo sondeo. Devuelve:
+    idx >= 0   si la clave ya existe (idx = su slot)
+    ~idx < 0   si no existe (idx = slot donde insertar)
+
+    h2 = h & 0x7F ; pos = (h >>> 7) & mask ; step = 0 ; candidato = -1
+    loop:
+        m = matchH2(pos, h2)
+        for cada bit b en m:
+            idx = (pos + b) & mask
+            if equals(keys[idx], key) return idx
+        if (candidato < 0):
+            mv = matchEmptyOrDeleted(pos)
+            if (mv != 0) candidato = (pos + ntz(mv)) & mask
+        if matchEmpty(pos) != 0: break          // fin de la cadena de sondeo
+        step += GROUP ; pos = (pos + step) & mask
+    return ~candidato
+
+8.1 insertAt(int idx, Object key, Object val, int h)
+----------------------------------------------------
+    // si el slot elegido era EMPTY (no DELETED) consume crecimiento
+    if (ctrl[idx] == EMPTY) {
+        if (growthLeft == 0) {
+            rehashOrGrow();                    // ver seccion 10
+            idx = findFirstNonFull(h);         // nuevo slot en la tabla nueva (sin comparar claves)
+        }
+        growthLeft--;
+    }
+    setCtrl(idx, (byte)(h & 0x7F));
+    keys[idx] = key;
+    if (vals != null) vals[idx] = val;
+    size++; modCount++;
+
+findFirstNonFull(h): igual que el sondeo, pero devuelve
+    (pos + ntz(matchEmptyOrDeleted(pos))) & mask   en el primer grupo con alguno.
+
+Si el slot era DELETED, reutilizarlo NO consume growthLeft.
+
+
+9. BORRADO: erase(int idx)
+--------------------------
+Al borrar hay que decidir entre EMPTY y DELETED:
+
+- Se puede marcar EMPTY si ninguna ventana de 16 slots que contenga idx
+  esta completamente "no vacia" (si lo estuviera, alguna cadena de sondeo
+  pudo haber pasado por ella sin parar, y pondriamos EMPTY demasiado pronto).
+- Test (equivalente al de Abseil):
+
+      antes   = numero de slots consecutivos NO-EMPTY que terminan en idx-1
+                (mirando el grupo que empieza en (idx - 16) & mask,
+                 contar ceros por el final: numberOfLeadingZeros sobre 16 bits)
+      despues = numero de slots consecutivos NO-EMPTY que empiezan en idx
+                (grupo que empieza en idx; numberOfTrailingZeros de matchEmpty)
+      si alguno de los dos grupos no tiene ningun EMPTY -> DELETED
+      si antes + despues < GROUP                        -> EMPTY  (growthLeft++)
+      en otro caso                                      -> DELETED
+
+Pasos finales: keys[idx] = null; vals[idx] = null (liberar para el GC);
+size--; modCount++.
+
+Variante simple valida para empezar: marcar siempre DELETED (y no tocar
+growthLeft). Es correcta; solo hace que se rehaga la tabla antes.
+
+
+10. CRECIMIENTO Y REHASH
+------------------------
+Se invoca cuando growthLeft == 0 y se va a consumir un EMPTY.
+
+    if (size * 32L <= capacity * 25L)  -> rehash en el mismo tamano
+                                          (hay muchos tombstones; los elimina)
+    else                               -> newCapacity = capacity * 2
+
+resize(newCapacity):
+    guardar ctrl/keys/vals antiguos
+    crear arrays nuevos (ctrl = newCapacity + GROUP, todo EMPTY)
+    for i in 0..oldCapacity-1:
+        if oldCtrl[i] >= 0:                       // slot lleno
+            h = hash(oldKeys[i])                  // recalcular (o cachear si se desea)
+            idx = findFirstNonFull(h)             // SIN comparar claves
+            setCtrl(idx, (byte)(h & 0x7F)); keys[idx] = oldKeys[i]; vals[idx] = oldVals[i]
+    growthLeft = newCapacity - newCapacity/8 - size
+
+Opcional: guardar int[] hashes para no recalcular hashCode() en cada resize.
+
+
+11. ITERACION
+-------------
+    int nextFull(int from): primer i >= from, i < capacity, con ctrl[i] >= 0, o -1.
+
+Iterador:
+    - guarda expectedModCount; si difiere de modCount -> ConcurrentModificationException.
+    - remove(): erase(ultimoIdx) (no mueve elementos, es seguro); actualizar
+      expectedModCount.
+    - Con SWAR/SIMD se pueden saltar grupos vacios enteros.
+El orden de iteracion es pseudoaleatorio (no se garantiza ninguno).
+
+
+12. API DE LOS ENVOLTORIOS
+--------------------------
+SwissTable (paquete privado):
+    SwissTable(int initialCapacity, boolean withValues)
+    static int hash(Object k)
+    int find(Object k, int h)
+    int findOrPrepareInsert(Object k, int h)
+    void insertAt(int idx, Object k, Object v, int h)
+    void erase(int idx)
+    void clear()                       // rellenar ctrl con EMPTY, nullear keys/vals,
+                                       // size = 0, growthLeft = growth(capacity), modCount++
+    int nextFull(int from)
+
+SwissMap<K,V> extends AbstractMap<K,V>:
+    V get(Object k), V put(K k, V v), V remove(Object k), boolean containsKey(Object k),
+    int size(), void clear(), Set<Entry<K,V>> entrySet()  (vista; Entry.setValue escribe vals[idx])
+    Opcional: getOrDefault, putIfAbsent, computeIfAbsent, merge (un solo sondeo
+    con findOrPrepareInsert).
+
+SwissSet<K> extends AbstractSet<K>:
+    boolean add(K k), boolean contains(Object k), boolean remove(Object k),
+    int size(), void clear(), Iterator<K> iterator()
+
+Constructores: ()  y  (int expectedSize) -> capacidad = menor potencia de 2 >= 16
+tal que growth(capacidad) >= expectedSize.
+
+put (Map):
+    h = hash(k); r = findOrPrepareInsert(k, h)
+    if (r >= 0) { old = vals[r]; vals[r] = v; return old; }
+    insertAt(~r, k, v, h); return null;
+
+Atencion: tras insertAt puede haber habido resize; no reutilizar indices antiguos.
+
+
+13. INVARIANTES (comprobarlos en un metodo checkInvariants() para tests)
+------------------------------------------------------------------------
+ 1. capacity es potencia de 2 y >= 16; mask = capacity - 1.
+ 2. ctrl.length == capacity + GROUP y ctrl[capacity + j] == ctrl[j] para j < 16.
+ 3. ctrl[i] >= 0  <=>  keys[i] != null.
+ 4. size == numero de slots llenos.
+ 5. growthLeft == growth(capacity) - size - (numero de DELETED).
+ 6. Todo slot lleno es alcanzable con find(clave).
+ 7. Para todo slot lleno, ctrl[i] == (hash(keys[i]) & 0x7F).
+ 8. Nunca hay una tabla sin ningun EMPTY (si no, find podria no terminar).
+
+
+14. PLAN DE IMPLEMENTACION SUGERIDO
+-----------------------------------
+ 1. Constantes, hash(), arrays y setCtrl con clonado.
+ 2. Operaciones de grupo escalares (matchH2, matchEmpty, matchEmptyOrDeleted).
+ 3. find(), findFirstNonFull(), findOrPrepareInsert(), insertAt() sin resize
+    (tabla grande fija) + tests.
+ 4. resize/rehash.
+ 5. erase() con solo DELETED; luego la optimizacion EMPTY.
+ 6. nextFull + iteradores + modCount.
+ 7. SwissSet y SwissMap.
+ 8. Cambiar el grupo escalar por SWAR / Vector API, midiendo con JMH.
+
+
+15. PLAN DE PRUEBAS
+-------------------
+- Test diferencial: ejecutar millones de operaciones aleatorias
+  (put/get/remove/contains/clear) en paralelo con HashMap/HashSet y comparar
+  resultados y contenido final; llamar a checkInvariants() cada N operaciones.
+- Claves con hashCode() muy malo (constante, o solo 4 valores distintos) para
+  forzar cadenas largas de sondeo y comprobar que sigue siendo correcto.
+- Claves cuyo hash cae en las ultimas posiciones (wrap-around y bytes clonados).
+- Churn: insertar y borrar repetidamente la misma cantidad de elementos para
+  forzar acumulacion de tombstones y rehash en el mismo tamano.
+- Crecimiento desde capacidad 16 hasta cientos de miles.
+- Iterador: remove() durante la iteracion y ConcurrentModificationException al
+  modificar la tabla desde fuera.
+- Valores null en el Map; clave null debe lanzar NullPointerException.
+- Benchmarks JMH frente a HashMap: get con acierto, get con fallo, put, remove,
+  iteracion; con claves Integer, String y objetos propios; varios tamanos
+  (caben en L1, L2, mas que la cache).
+
+
+16. DECISIONES ABIERTAS (elegir antes de empezar)
+-------------------------------------------------
+- Cachear los hashes en un int[] (mas memoria, resize mas rapido).
+- Permitir o no clave null (con centinela interno NULL_KEY).
+- Hash de 32 o de 64 bits (64 si se esperan tablas > 2^25 slots).
+- Escalar, SWAR o Vector API para las operaciones de grupo.
+- Variantes primitivas (SwissIntSet, SwissLongIntMap): generarlas por plantilla
+  a partir de esta misma logica para evitar boxing.
+
+================================================================================
+FIN
+================================================================================

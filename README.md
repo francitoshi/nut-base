@@ -1,6 +1,6 @@
 # nut-base
 
-NUT Base (NUT Utility Toolkit Base) - generic pure java 8 library
+NUT Base (NUT Utility Toolkit Base) - generic pure java 17 library
 
 One repository, one version, 7 jars. Each jar is a Gradle subproject and the
 dependency graph between them is a strict DAG, so you only pull what you use.
