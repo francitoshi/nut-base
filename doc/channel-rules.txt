@@ -37,8 +37,9 @@ R2. EVERY CHANNEL IS CLOSEABLE, AND ONLY THE PRODUCER CLOSES
 R3. FOUR BASIC TYPES
     - UnbufferedChannel  rendezvous: put() blocks until a get() takes
       the value, and vice versa. Direct hand-off between threads
-      (a SynchronousQueue; parked writers tracked and interrupted,
-      parked readers poked with a POISON value on close).
+      (a SynchronousQueue; the close is lock-free: parked readers are
+      poked with a POISON value, puts abort on their own offer retry,
+      no writer tracking, no interrupts, no monitor).
     - BufferedChannel    fixed capacity N: at most N elements in
       transit; put() blocks while the buffer is full (an ArrayDeque
       under one ReentrantLock with notFull/notEmpty/drained conditions;
@@ -140,10 +141,13 @@ IMPLEMENTATION NOTES (derived, not independent rules)
 - Closing is implemented per engine. The lock-based engines (Buffered,
   Unlimited, Conflated) mark the channel closed under their engine lock
   and wake their waiters with signalAll, so no POISON is needed there.
-  The rendezvous engine (Unbuffered) tracks its parked writers and
-  interrupts them, and pokes parked readers with a POISON value handed
-  through the SynchronousQueue. The POISON is a private implementation
-  detail of that engine, never visible through the API.
+  The rendezvous engine (Unbuffered) never interrupts or tracks anybody:
+  its readers poll in slices re-checking the closed flag, its puts
+  offer in slices re-checking it too (a put after a close throws on its
+  own retry), and close() pokes every parked reader with a POISON value
+  handed through the SynchronousQueue, retrying until the hand-off
+  lands. The POISON is a private implementation detail of that engine,
+  never visible through the API.
 
 - The lock-based engines have no shared-lock alternative that is faster: a
   lock-free engine (ConcurrentLinkedQueue storage, a Semaphore for room,

@@ -6,21 +6,27 @@
 package io.github.francitoshi.nut.base.commons.concurrent.channel;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Invariants of closing a {@link UnbufferedChannel} under stress:
  * <ol>
- *   <li>{@code close()} never hangs while plain {@code put()} writers are
- *       blocked, no matter how the registration interleaves with the close
- *       snapshot;</li>
- *   <li>a blocked writer never delivers its value to a reader once the close
- *       has completed (i.e. nothing is pulled out of the rendezvous after the
- *       close returned);</li>
+ *   <li>{@code close()} never hangs and never waits for the writers: it
+ *       completes in bounded time no matter how the puts interleave with
+ *       it;</li>
+ *   <li>a value in flight when the close happens (its writer parked inside
+ *       the rendezvous) is delivered at most once and to at most one reader:
+ *       it is either drained by a post-close read (its put then returns
+ *       {@code true}) or dies with its writer, whose put throws
+ *       {@link IllegalStateException} once its offer slice expires — a value
+ *       is never delivered twice and never silently dropped;</li>
  *   <li>readers parked in {@code get()} are woken with {@code null}.</li>
  * </ol>
  * Each iteration parks real threads and closes the channel while they are
@@ -31,69 +37,103 @@ class UnbufferedChannelCloseInvariantTest
     private static final int ITERATIONS = 600;
 
     @Test
-    void blockedWritersAlwaysAbortAndNeverDeliverAfterClose() throws Exception
+    void inFlightWritersEitherDeliverExactlyOnceOrAbort() throws Exception
     {
         for (int i = 0; i < ITERATIONS; i++)
         {
             UnbufferedChannel<String> ch = ChannelTestSupport.quiet(new UnbufferedChannel<>());
-            List<String> postCloseDeliveries = new ArrayList<>();
+            final String v1 = "w" + stripe(i) + "-a";
+            final String v2 = "w" + stripe(i) + "-b";
 
             // two writers: a rendezvous can only complete between writer and
-            // reader, so both stay genuinely blocked for the whole iteration.
-            // The timed variant reports delivery with {@code true} and abort
-            // (interrupt / close) with {@code false}, which is the distinction
-            // the assertion below needs
-            final int stripe = i;
+            // reader, so both stay genuinely blocked until the close and its
+            // aftermath resolve them
             AtomicBoolean w1Delivered = new AtomicBoolean(false);
             AtomicBoolean w2Delivered = new AtomicBoolean(false);
-            Thread w1 = ChannelTestSupport.startDaemon("put-w1-" + stripe, () ->
+            AtomicReference<Throwable> w1Error = new AtomicReference<>();
+            AtomicReference<Throwable> w2Error = new AtomicReference<>();
+            Thread w1 = ChannelTestSupport.startDaemon("put-w1-" + stripe(i), () ->
             {
-                if (ch.put("w" + stripe + "-a", 5_000, TimeUnit.MILLISECONDS))
+                try
                 {
-                    w1Delivered.set(true);
+                    if (ch.put(v1, 5_000, TimeUnit.MILLISECONDS))
+                    {
+                        w1Delivered.set(true);
+                    }
+                }
+                catch (Throwable t)
+                {
+                    w1Error.set(t);
                 }
             });
-            Thread w2 = ChannelTestSupport.startDaemon("put-w2-" + stripe, () ->
+            Thread w2 = ChannelTestSupport.startDaemon("put-w2-" + stripe(i), () ->
             {
-                if (ch.put("w" + stripe + "-b", 5_000, TimeUnit.MILLISECONDS))
+                try
                 {
-                    w2Delivered.set(true);
+                    if (ch.put(v2, 5_000, TimeUnit.MILLISECONDS))
+                    {
+                        w2Delivered.set(true);
+                    }
+                }
+                catch (Throwable t)
+                {
+                    w2Error.set(t);
                 }
             });
 
             ChannelTestSupport.awaitBlocked(w1);
             ChannelTestSupport.awaitBlocked(w2);
 
-            Thread closer = ChannelTestSupport.startDaemon("close-" + stripe, ch::close);
-            Thread closer2 = ChannelTestSupport.startDaemon("close2-" + stripe, () ->
+            Thread closer = ChannelTestSupport.startDaemon("close-" + stripe(i), ch::close);
+            Thread closer2 = ChannelTestSupport.startDaemon("close2-" + stripe(i), () ->
             {
                 try
                 {
                     assertTrue(ch.close(2, TimeUnit.SECONDS), "timed close must succeed");
                 }
-                catch (InterruptedException ex)
+                catch (Throwable ex)
                 {
-                    fail("timed close interrupted: " + ex);
+                    fail("timed close failed: " + ex);
                 }
             });
 
             ChannelTestSupport.joinOrFail("close", closer);
             ChannelTestSupport.joinOrFail("close2", closer2);
 
-            // once close() completed, in-flight puts must have aborted without
-            // delivering; a value pulled out after this point is a violation
+            // after close(): each read drains at most one in-flight value,
+            // each one at most once and only if it belongs to a writer
+            List<String> drainedList = new ArrayList<>();
+            Set<String> drained = new HashSet<>();
             String v;
             while ((v = ch.get()) != null)
             {
-                postCloseDeliveries.add(v);
+                assertTrue(drained.add(v), "iteration " + stripe(i) + ": value delivered twice: " + drainedList);
+                assertTrue(v.equals(v1) || v.equals(v2),
+                        "iteration " + stripe(i) + ": unexpected post-close delivery: " + v);
+                drainedList.add(v);
             }
-            assertTrue(postCloseDeliveries.isEmpty(),
-                    "iteration " + stripe + ": delivered after close(): " + postCloseDeliveries);
 
             ChannelTestSupport.joinOrFail("put-w1", w1);
             ChannelTestSupport.joinOrFail("put-w2", w2);
-            assertFalse(w1Delivered.get(), "iteration " + stripe + ": aborted put w1 must not deliver");
-            assertFalse(w2Delivered.get(), "iteration " + stripe + ": aborted put w2 must not deliver");
+
+            // exactly-once accounting: a writer delivered its value if and
+            // only if the drain pulled it out; a writer that did not deliver
+            // aborted loudly with IllegalStateException (close is not an
+            // interruption)
+            assertEquals(w1Delivered.get(), drained.contains(v1),
+                    "iteration " + stripe(i) + ": w1 delivered/drained mismatch");
+            assertEquals(w2Delivered.get(), drained.contains(v2),
+                    "iteration " + stripe(i) + ": w2 delivered/drained mismatch");
+            if (!w1Delivered.get())
+            {
+                assertTrue(w1Error.get() instanceof IllegalStateException,
+                        "iteration " + stripe(i) + ": aborted put w1 must throw, got " + w1Error.get());
+            }
+            if (!w2Delivered.get())
+            {
+                assertTrue(w2Error.get() instanceof IllegalStateException,
+                        "iteration " + stripe(i) + ": aborted put w2 must throw, got " + w2Error.get());
+            }
         }
     }
 
@@ -106,7 +146,8 @@ class UnbufferedChannelCloseInvariantTest
             final int stripe = i;
 
             // two mutually unaware readers: neither can rendezvous with the
-            // other, so both park until close() pokes them
+            // other, so both park until close() pokes them (or their own
+            // poll slice expires and they see the closed flag)
             Thread r1 = ChannelTestSupport.startDaemon("get-r1-" + stripe, () ->
             {
                 assertNull(ch.get(), "reader must wake with null once closed and drained");
@@ -133,22 +174,33 @@ class UnbufferedChannelCloseInvariantTest
         {
             UnbufferedChannel<String> ch = ChannelTestSupport.quiet(new UnbufferedChannel<>());
             final int stripe = i;
+            final String value = "v" + stripe;
 
+            AtomicBoolean delivered = new AtomicBoolean(false);
             Thread putter = ChannelTestSupport.startDaemon("put-t-" + stripe, () ->
             {
-                // keeps retrying with a fresh deadline: with/without the close
-                // the last offers race the close snapshot and the POISON poke
+                // keeps retrying with a fresh deadline until the close: the
+                // last offers race the close and its POISON poke
                 long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ChannelTestSupport.WAIT_MS);
-                boolean last = true;
                 while (System.nanoTime() < end)
                 {
-                    last = ch.put("v" + stripe, 1, TimeUnit.MILLISECONDS);
+                    try
+                    {
+                        if (ch.put(value, 1, TimeUnit.MILLISECONDS))
+                        {
+                            delivered.set(true);
+                        }
+                    }
+                    catch (IllegalStateException ex)
+                    {
+                        // the close was noticed on a retry: the put aborted
+                        break;
+                    }
                     if (ch.isClosed())
                     {
                         break;
                     }
                 }
-                assertFalse(last, "timed put after close must not deliver");
             });
 
             ChannelTestSupport.awaitBlocked(putter);
@@ -159,15 +211,32 @@ class UnbufferedChannelCloseInvariantTest
                     assertTrue(ch.close(ChannelTestSupport.WAIT_MS, TimeUnit.MILLISECONDS),
                             "timed close of the in-flight put must succeed");
                 }
-                catch (InterruptedException ex)
+                catch (Throwable ex)
                 {
-                    fail("timed close interrupted: " + ex);
+                    fail("timed close failed: " + ex);
                 }
             });
             ChannelTestSupport.joinOrFail("close", closer);
             ChannelTestSupport.joinOrFail("put-t", putter);
 
-            assertNull(ch.get(), "nothing may be deliverable once the close completed");
+            // the in-flight value, if any, is drained at most once and only
+            // if its writer reported a delivery: after the drain nothing is
+            // deliverable
+            Set<String> drained = new HashSet<>();
+            String v;
+            while ((v = ch.get()) != null)
+            {
+                assertEquals(value, v, "iteration " + stripe + ": unexpected post-close delivery");
+                assertTrue(drained.add(v), "iteration " + stripe + ": value delivered twice");
+            }
+            assertEquals(delivered.get(), drained.contains(value),
+                    "iteration " + stripe + ": delivered/drained mismatch");
+            assertNull(ch.get(), "nothing may be deliverable once the drain completed");
         }
+    }
+
+    private static String stripe(int i)
+    {
+        return Integer.toString(i);
     }
 }

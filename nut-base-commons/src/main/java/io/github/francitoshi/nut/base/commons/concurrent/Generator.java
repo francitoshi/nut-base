@@ -53,6 +53,16 @@ public abstract class Generator<E> implements Iterable<E>, Iterator<E>, Runnable
 {
     private static final Logger LOG = Logger.getLogger(Generator.class.getName());
 
+    /** Wait of each {@code hasNext} poll slice and of each poison offer attempt. */
+    private static final long ITEM_POLL_MILLIS = 100;
+    private static final long POISON_OFFER_MILLIS = 100;
+
+    /** The poison hand-off is retried for at most POISON_RETRIES x POISON_OFFER_MILLIS (3 s). */
+    private static final int POISON_RETRIES = 30;
+
+    /** How long a new producer waits for a superseded producer to release the stream (ms). */
+    private static final long PRODUCER_ACQUIRE_MILLIS = 2_000;
+
     /**
      * Internal wrapper for elements to allow null values and sentinel markers
      * within the BlockingQueue.
@@ -82,6 +92,17 @@ public abstract class Generator<E> implements Iterable<E>, Iterator<E>, Runnable
     private volatile boolean terminated;
     private volatile Thread producerThread;
     private final AtomicInteger running = new AtomicInteger();
+
+    /**
+     * Lifecycle epoch of the stream: {@link #reset()} and {@link #shutdownNow()}
+     * invalidate the current one and bump it. A poison pill or a producer
+     * captured under an older epoch must never reach the consumer of the new
+     * one.
+     */
+    private final AtomicInteger generation = new AtomicInteger();
+
+    /** The generation of the producer that currently owns the stream. */
+    private volatile int producerGeneration = -1;
     
     /**
      * Creates a generator with a specific buffer capacity.
@@ -114,12 +135,17 @@ public abstract class Generator<E> implements Iterable<E>, Iterator<E>, Runnable
     }
     
     /**
-     * Forces the generator to stop immediately. Clears the internal queue and 
-     * marks the generator as terminated.
+     * Forces the generator to stop immediately. Clears the internal queue and
+     * marks the generator as terminated, and invalidates the epoch of the
+     * current stream so a producer still unwinding cannot deliver its poison
+     * (or values) into a later iteration.
      */
     public void shutdownNow()
     {
         shutdownRequested = terminated = true;
+        // invalidate the epoch: a producer still unwinding must not deliver
+        // its poison (or its values) into a future iteration
+        generation.incrementAndGet();
         queue.clear();
         Thread t = producerThread;
         if (t != null)
@@ -214,16 +240,16 @@ public abstract class Generator<E> implements Iterable<E>, Iterator<E>, Runnable
      */
     private void executeRunnable()
     {
-        new Thread(new Runnable() 
+        new Thread(new Runnable()
         {
             @Override
             public void run()
             {
                 producerThread = Thread.currentThread();
-                int value = running.getAndIncrement();
-                try
+                int gen = generation.get();
+                if (acquireProducer(gen))
                 {
-                    if(value==0)
+                    try
                     {
                         try
                         {
@@ -235,27 +261,100 @@ public abstract class Generator<E> implements Iterable<E>, Iterator<E>, Runnable
                         }
                         finally
                         {
-                            try
-                            {
-                                if (!terminated)
-                                {
-                                    queue.offer(poison, 100, TimeUnit.MILLISECONDS);
-                                }
-                            }
-                            catch (InterruptedException ex)
-                            {
-                                shutdownRequested = terminated = true;
-                                Exceptions.severe(LOG, ex);
-                            }
+                            deliverPoison(gen);
                         }
                     }
-                }
-                finally
-                {
-                    running.getAndDecrement();
+                    finally
+                    {
+                        running.decrementAndGet();
+                    }
                 }
             }
         }, tag).start();
+    }
+
+    /**
+     * Takes the ownership of the stream so that only one producer executes
+     * {@link #run()} at a time.
+     * <p>
+     * A producer of the <em>same</em> generation being active means a nested
+     * {@link #iterator()} call: it must not take the stream over, so this
+     * returns {@code false} at once. A producer of an <em>older</em>
+     * generation still unwinding (superseded by {@link #reset()} or
+     * {@link #shutdownNow()}) is waited for instead — skipping would leave the
+     * new consumer without any producer and parked forever.
+     *
+     * @param gen the generation this producer was spawned for
+     * @return {@code true} if the stream was acquired and {@code run()} must
+     *         be executed
+     */
+    private boolean acquireProducer(int gen)
+    {
+        long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(PRODUCER_ACQUIRE_MILLIS);
+        while (!running.compareAndSet(0, 1))
+        {
+            if (producerGeneration == gen)
+            {
+                // same generation, a producer is actively running it: a
+                // nested iterator() call must not take the stream over
+                return false;
+            }
+            if (System.nanoTime() >= end)
+            {
+                // the superseded producer never released the stream: end this
+                // stream too, so the consumer cannot park forever
+                producerGeneration = gen;
+                deliverPoison(gen);
+                return false;
+            }
+            Thread.yield();
+        }
+        producerGeneration = gen;
+        return true;
+    }
+
+    /**
+     * Hands the poison pill to the consumer after {@link #run()} completes.
+     * A single {@code offer} can miss the consumer — it may be between takes
+     * for longer than the offer timeout — and a lost poison would leave the
+     * consumer parked in {@code hasNext()} forever. The offer is therefore
+     * retried until the hand-off lands, up to a bounded total wait; if the
+     * consumer is gone for good the generator is flagged terminated, which
+     * every later {@code hasNext()} sees between its own poll slices.
+     * <p>
+     * The delivery is aborted when the generation has moved on
+     * ({@link #reset()} / {@link #shutdownNow()}): the poison belongs to a
+     * dead stream and must never end the live one.
+     *
+     * @param gen the generation this producer was spawned for
+     */
+    private void deliverPoison(int gen)
+    {
+        for (int i = 0; i < POISON_RETRIES && !terminated; i++)
+        {
+            if (gen != generation.get())
+            {
+                // superseded: the active iteration is not waiting for this
+                // stream's poison anymore
+                return;
+            }
+            try
+            {
+                if (queue.offer(poison, POISON_OFFER_MILLIS, TimeUnit.MILLISECONDS))
+                {
+                    return;
+                }
+            }
+            catch (InterruptedException ex)
+            {
+                shutdownRequested = terminated = true;
+                Exceptions.severe(LOG, ex);
+                return;
+            }
+        }
+        // the consumer did not show up within the bounded wait: end the
+        // stream for it too, so no later hasNext() can park forever
+        terminated = true;
     }
 
     /**
@@ -278,18 +377,39 @@ public abstract class Generator<E> implements Iterable<E>, Iterator<E>, Runnable
             {
                 return true;
             }
-            
-            Item<E> item = this.queue.take();
 
-            if(poison.equals(item))
+            // poll() in a loop instead of a bare take(): the terminated flag
+            // is re-checked between slices, so a lost poison or a
+            // shutdownNow() can never leave a consumer parked forever
+            for (;;)
             {
-                shutdownRequested = terminated = true;
-                return false;
+                Item<E> item = this.queue.poll(ITEM_POLL_MILLIS, TimeUnit.MILLISECONDS);
+                if (item == null)
+                {
+                    if (this.terminated)
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                if(poison.equals(item))
+                {
+                    if (producerGeneration == generation.get())
+                    {
+                        // the end of the stream this consumer is reading
+                        shutdownRequested = terminated = true;
+                        return false;
+                    }
+                    // a stale poison from a superseded generation (reset /
+                    // shutdownNow raced its producer's unwinding): not the
+                    // end of this stream, keep waiting for the live producer
+                    continue;
+                }
+                this.nextItem = item;
+                return true;
             }
-            this.nextItem = item;
-            return true;            
         }
-        catch (InterruptedException ex) 
+        catch (InterruptedException ex)
         {
             Exceptions.severe(LOG, ex);
             shutdownRequested = terminated = true;
@@ -397,6 +517,9 @@ public abstract class Generator<E> implements Iterable<E>, Iterator<E>, Runnable
     {
         this.terminated=false;
         this.shutdownRequested=false;
+        // invalidate the epoch: a producer of the reset-away stream still
+        // unwinding must not deliver its poison into the next iteration
+        this.generation.incrementAndGet();
         this.queue.clear();
         this.nextItem = null;
     }

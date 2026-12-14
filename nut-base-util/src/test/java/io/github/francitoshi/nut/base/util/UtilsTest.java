@@ -1127,9 +1127,12 @@ public class UtilsTest
         });
 
         // We wait for it to finish (maximum 1 second so as not to block the test if it fails)
-        latch.await(1, TimeUnit.SECONDS);
-
+        assertTrue(latch.await(1, TimeUnit.SECONDS));
         assertTrue(executed.get(), "The runnable should have been executed");
+
+        // the latch fires inside the runnable, before the Future completes:
+        // wait for the future itself before judging isDone()
+        future.get(1, TimeUnit.SECONDS);
         assertTrue(future.isDone());
     }
 
