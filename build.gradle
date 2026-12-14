@@ -92,6 +92,13 @@ subprojects
         }
         jvmArgs '--add-opens', 'java.base/java.lang=ALL-UNNAMED'
         jvmArgs '-Xms2g', '-Xmx2g'
+        // forward -D<Prefix>.* tuning properties from the gradle command
+        // line to the forked test JVM (e.g. -Dchannel.bench.reps=5)
+        ['channel.bench'].each { prefix ->
+            System.properties.findAll { key, value -> key.startsWith(prefix) }.each { key, value ->
+                systemProperty key, value
+            }
+        }
         maxParallelForks = 1
         outputs.upToDateWhen { false }
         testLogging

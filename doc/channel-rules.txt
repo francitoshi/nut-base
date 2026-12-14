@@ -160,6 +160,14 @@ IMPLEMENTATION NOTES (derived, not independent rules)
   delivered message) costs more than the uncontended engine lock. Don't
   propose it again without a profiler saying otherwise.
 
+- The unbuffered slice engine (offer/poll retry loops over an
+  ArrayBlockingQueue, no POISON, no writer tracking, lock-free close) was
+  tried on the buffer as well (2026-12, BufferedChannel2): it measured
+  par with the lock-based BufferedChannel (medians of 5 runs: 1x1 0.98x,
+  2x8 0.94x, 8x2 0.80x, 8x8 1.03x vs the reference), and both sit at the
+  level of the raw ArrayBlockingQueue. The lock-free close buys nothing
+  on the buffered hot path, so the experiment was not adopted.
+
 - Consequences of R2 for the current tree: ChannelCloser,
   CloseableChannel and the Closeable* subclasses are deleted (clean
   removal, no deprecation shim); the four capacity classes absorb the

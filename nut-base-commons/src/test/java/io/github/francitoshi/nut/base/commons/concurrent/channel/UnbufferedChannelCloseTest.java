@@ -24,9 +24,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Scenario where close() is invoked while a put() is still blocked (rendezvous:
  * no get() is waiting, so the put() blocks inside the SynchronousQueue).
- * Closing aborts the pending put: the blocked put() returns without throwing
- * per the interruption contract, so close() can complete in bounded time
- * without requiring a consumer.
+ * The close never interrupts anybody: it marks the channel closed, and the
+ * blocked put() notices it on its own offer retry (within one slice) and
+ * fails loudly, so close() completes in bounded time without requiring a
+ * consumer.
  */
 class UnbufferedChannelCloseTest
 {
@@ -68,11 +69,12 @@ class UnbufferedChannelCloseTest
         });
 
         assertTrue(putStarted.await(2, TimeUnit.SECONDS), "put() thread did not start in time");
-        Thread.sleep(200); // give it a moment to actually reach queue.put() and block
+        Thread.sleep(200); // give it a moment to actually reach rendez.offer() and block
 
-        // close() aborts the blocked put() and completes in bounded time even
-        // though no consumer will ever rendezvous with the producer.
-        assertTrue(channel.close(), "close() must abort the pending put() and succeed");
+        // close() completes in bounded time even though no consumer will
+        // ever rendezvous with the producer: the blocked put() self-aborts
+        // on its next offer retry.
+        assertTrue(channel.close(), "close() must succeed without a consumer");
         assertTrue(channel.isClosed());
 
         // the pending put() aborts and fails loudly: a blocking put() must

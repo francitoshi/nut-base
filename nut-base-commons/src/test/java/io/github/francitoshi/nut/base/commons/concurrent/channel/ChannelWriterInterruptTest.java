@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * blocking variant returns, and the interruption is marked and routed to the
  * interruption listener. A reader's own interruption aborts its read (null)
  * the same way — the channel stays open and fully usable on both sides (see
- * {@code doc/channels.txt}).
+ * {@code doc/channel-rules.txt}).
  */
 class ChannelWriterInterruptTest
 {

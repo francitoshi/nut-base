@@ -170,13 +170,15 @@ public class UnbufferedChannelCloseLifecycleTest
         assertTrue(entered.await(5, TimeUnit.SECONDS));
         Thread.sleep(200);
 
-        // close() aborts the blocked put and completes in bounded time.
+        // close() completes in bounded time without waiting for the writer:
+        // the blocked put notices the close on its own offer retry and fails
+        // loudly within one slice.
         assertTrue(channel.close(100, TimeUnit.MILLISECONDS));
         assertTrue(channel.isClosed());
 
-        // The blocked put cannot complete: close() aborts it and it fails
-        // loudly (a blocking put must either deliver or throw). A close is
-        // not an interruption, so the channel is not marked interrupted.
+        // The blocked put cannot complete: the close makes it fail loudly
+        // (a blocking put must either deliver or throw). A close is not an
+        // interruption, so the channel is not marked interrupted.
         producer.join(5000);
         assertFalse(putReturned.get());
         assertTrue(putError.get() instanceof IllegalStateException, "got " + putError.get());

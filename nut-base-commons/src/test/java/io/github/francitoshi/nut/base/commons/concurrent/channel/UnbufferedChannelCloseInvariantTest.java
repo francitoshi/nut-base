@@ -30,7 +30,8 @@ import static org.junit.jupiter.api.Assertions.*;
  *   <li>readers parked in {@code get()} are woken with {@code null}.</li>
  * </ol>
  * Each iteration parks real threads and closes the channel while they are
- * blocked, so a registration/close race has thousands of chances to surface.
+ * blocked, so every interleaving of the close with the parked operations has
+ * thousands of chances to surface.
  */
 class UnbufferedChannelCloseInvariantTest
 {
