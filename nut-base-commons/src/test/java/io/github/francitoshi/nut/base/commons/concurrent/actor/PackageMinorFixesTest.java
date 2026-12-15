@@ -5,6 +5,7 @@
  */
 package io.github.francitoshi.nut.base.commons.concurrent.actor;
 
+import io.github.francitoshi.nut.base.commons.concurrent.channel.Channel;
 import io.github.francitoshi.nut.base.commons.concurrent.channel.ConflatedChannel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -280,6 +281,10 @@ class PackageMinorFixesTest
                     throw new RuntimeException("boom");
                 }
             });
+            // the failing message is deliberate: a silent handler keeps the
+            // expected exception out of the test output (the record itself is
+            // asserted with getException-free counters below)
+            actor.setOnException(ex -> {});
 
             actor.accept(0); // fails, recorded, not processed
             assertEquals(0, syncHub.processedCount().sum(), "a failed message must not count as processed");
@@ -302,7 +307,11 @@ class PackageMinorFixesTest
     @Timeout(value = 30, unit = TimeUnit.SECONDS)
     void conflatedPutAbortsQuietlyOnInterrupt()
     {
+        // the interruption is deliberate and expected: install the silent
+        // listener so the default one does not spill its WARNING (with the
+        // stack trace) into the test output
         ConflatedChannel<String> channel = new ConflatedChannel<>();
+        channel.setInterruptedExceptionListener(Channel::ignoreInterruptedException);
         Thread.currentThread().interrupt();
         try
         {

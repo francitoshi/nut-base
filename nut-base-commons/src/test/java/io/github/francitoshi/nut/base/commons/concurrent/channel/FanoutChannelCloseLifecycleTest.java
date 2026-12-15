@@ -104,21 +104,22 @@ class FanoutChannelCloseLifecycleTest
     }
 
     @Test
-    void closePropagatesToCloseableTargetsOnly() throws InterruptedException
+    void closePropagatesToAllRegisteredTargets() throws InterruptedException
     {
-        Channel<String> closeable = Channel.of(4);
-        BufferedChannel<String> plain = new BufferedChannel<>(4);
+        Channel<String> first = Channel.of(4);
+        BufferedChannel<String> second = new BufferedChannel<>(4);
 
-        FanoutChannel<String> fan = Channel.fanout(closeable, plain);
+        FanoutChannel<String> fan = Channel.fanout(first, second);
         fan.put("msg");
         fan.close();
 
-        // closeable target: drained and returns null
-        assertEquals("msg", closeable.get());
-        assertNull(closeable.get());
+        // every registered target is closed: each one drains its pending
+        // value and then reports end-of-data (R4)
+        assertEquals("msg", first.get());
+        assertNull(first.get());
 
-        // plain target: not closed by fanout, still has the value
-        assertEquals("msg", plain.get());
+        assertEquals("msg", second.get());
+        assertNull(second.get());
     }
 
     @Test
@@ -190,7 +191,7 @@ class FanoutChannelCloseLifecycleTest
     }
 
     @Test
-    void emptyCloseableFanout() throws InterruptedException
+    void emptyFanout() throws InterruptedException
     {
         @SuppressWarnings("unchecked")
         FanoutChannel<String> fan = Channel.fanout();

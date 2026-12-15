@@ -38,16 +38,27 @@ final class PubSub<T>
 
     private static final Consumer<?>[] EMPTY = new Consumer<?>[0];
 
+    /**
+     * The default exception handler, the same contract as the
+     * {@link Actor} default: it logs the escaped exception as a warning
+     * and lets the delivery continue with the remaining subscribers.
+     */
+    static Consumer<Exception> EXCEPTION = (ex) ->
+    {
+        LOG.log(Level.WARNING, "captured exception", ex);
+    };
+
     private final ConcurrentHashMap<String, PubSub<?>> registry;
     private final String tag;
     private final Object lock = new Object();
+    private final Consumer<Exception> onException;
 
     /** Subscribers in registration order; replaced copy-on-write. */
     private volatile Consumer<?>[] subscribers = EMPTY;
     private int publisherCount;
 
     /**
-     * Creates a new Pub/Sub entry.
+     * Creates a new Pub/Sub entry with the default exception handler.
      *
      * @param registry the registry map this entry lives in, used to remove the
      *                 entry once it becomes empty
@@ -55,8 +66,25 @@ final class PubSub<T>
      */
     PubSub(ConcurrentHashMap<String, PubSub<?>> registry, String tag)
     {
+        this(registry, tag, EXCEPTION);
+    }
+
+    /**
+     * Creates a new Pub/Sub entry with the given exception handler.
+     *
+     * @param registry    the registry map this entry lives in, used to remove
+     *                    the entry once it becomes empty
+     * @param tag         the topic tag this entry is registered under
+     * @param onException the action to perform when a subscriber delivery
+     *                    fails, or {@code null} for the default handler
+     *                    (which logs the failure like the {@link Actor}
+     *                    default)
+     */
+    PubSub(ConcurrentHashMap<String, PubSub<?>> registry, String tag, Consumer<Exception> onException)
+    {
         this.registry = registry;
         this.tag = tag;
+        this.onException = onException != null ? onException : EXCEPTION;
     }
 
     /**
@@ -174,7 +202,9 @@ final class PubSub<T>
      * Each subscriber is isolated: a subscriber that throws (e.g. an Actor
      * whose channel was closed, or a plain consumer that failed) does not
      * abort delivery to the remaining subscribers, and the failure never
-     * propagates to the publisher's caller. The failure is logged instead.
+     * propagates to the publisher's caller. The failure is routed to the
+     * constructor's {@code onException} handler, which by default logs it the
+     * same way the {@link Actor} default does.
      *
      * @param event the event to deliver
      */
@@ -189,7 +219,7 @@ final class PubSub<T>
             }
             catch (Exception ex)
             {
-                LOG.log(Level.SEVERE, "PubSub[" + tag + "]: subscriber delivery failed", ex);
+                onException.accept(ex);
             }
         }
     }

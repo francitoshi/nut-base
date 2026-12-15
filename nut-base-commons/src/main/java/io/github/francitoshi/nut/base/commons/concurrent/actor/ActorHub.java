@@ -1151,7 +1151,9 @@ public class ActorHub extends ActorPool implements ActorLifecycle, Executor
      * same tag results in duplicate deliveries.
      * <p>
      * The {@code PubSub} entry for the tag is created on demand and kept alive
-     * while it still has subscribers or publishers.
+     * while it still has subscribers or publishers. See
+     * {@link #sub(String, Consumer, Consumer)} for a version with a
+     * per-subscriber exception handler.
      *
      * @param <T>      the message type
      * @param tag      the tag name; must not be {@code null}
@@ -1161,18 +1163,75 @@ public class ActorHub extends ActorPool implements ActorLifecycle, Executor
      */
     public <T> Subscription<T> sub(String tag, Consumer<T> consumer)
     {
+        return sub(tag, consumer, null);
+    }
+
+    /**
+     * Registers {@code consumer} as a subscriber for {@code tag} with its own
+     * exception handler and returns a {@link Subscription} handle that can be
+     * closed to unregister it.
+     * <p>
+     * The handler receives every failure of this subscriber's delivery, the
+     * same listener contract the {@link Actor} exception handler has: a
+     * {@code null} handler keeps the {@link Actor} default, which logs the
+     * escaped exception. When this ActorHub is asynchronous, the consumer is
+     * wrapped in an {@link Actor} carrying the handler (delivery happens on
+     * the hub's thread pool, and closing the returned {@link Subscription}
+     * shuts that internally-created Actor down). When the hub is synchronous
+     * ({@link #isSynchronous()} is {@code true}) there is no wrapping Actor,
+     * so the consumer's failures are routed to the handler right away, on the
+     * caller's thread. Either way the failure never propagates to the
+     * publisher and never aborts the delivery to the remaining subscribers.
+     * <p>
+     * Subscribers are notified in registration order; registering the same
+     * consumer more than once for the same tag results in duplicate
+     * deliveries. The {@code PubSub} entry for the tag is created on demand
+     * and kept alive while it still has subscribers or publishers.
+     *
+     * @param <T>         the message type
+     * @param tag         the tag name; must not be {@code null}
+     * @param consumer    the consumer that receives the events; must not be
+     *                    {@code null}
+     * @param onException the action to perform when this subscriber's delivery
+     *                    fails, or {@code null} for the {@link Actor} default
+     * @return the new subscription, to be closed when no longer needed
+     */
+    public <T> Subscription<T> sub(String tag, Consumer<T> consumer, Consumer<Exception> onException)
+    {
         Objects.requireNonNull(tag, "tag must not be null");
         Objects.requireNonNull(consumer, "consumer must not be null");
         Consumer<T> delivery;
         Actor<?> wrappedActor;
         if (isSynchronous())
         {
-            delivery = consumer;
+            if (onException == null)
+            {
+                // no handler, no wrapper: the PubSub delivery loop routes the
+                // failure to its own (default) handler, exactly like before
+                delivery = consumer;
+            }
+            else
+            {
+                // there is no wrapping Actor on a synchronous hub: route the
+                // failures to the handler here, with the same isolation the
+                // PubSub delivery loop provides
+                delivery = value ->
+                {
+                    try
+                    {
+                        consumer.accept(value);
+                    }
+                    catch (Exception ex)
+                    {
+                        onException.accept(ex);
+                    }
+                };
+            }
             wrappedActor = null;
         }
         else
         {
-            Actor<T> wrapped = actor(consumer);
+            Actor<T> wrapped = actor(consumer, null, onException);
             delivery = wrapped;
             wrappedActor = wrapped;
         }

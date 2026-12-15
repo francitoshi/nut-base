@@ -164,7 +164,7 @@ public class ChannelIterableTest
     // -------------------------------------------------------------------
 
     @Test
-    public void testCloseableBufferedIterator_terminatesWhenClosed()
+    public void testBufferedIterator_terminatesWhenClosed()
     {
         BufferedChannel<Integer> channel = new BufferedChannel<>(2);
         channel.put(10);
@@ -181,7 +181,7 @@ public class ChannelIterableTest
     }
 
     @Test
-    public void testCloseableIterator_nextReturnsTheValueSavedByHasNext() throws Exception
+    public void testIterator_nextReturnsTheValueSavedByHasNext() throws Exception
     {
         BufferedChannel<Integer> channel = new BufferedChannel<>(1);
         channel.put(1);
@@ -209,7 +209,7 @@ public class ChannelIterableTest
     }
 
     @Test
-    public void testCloseableUnbufferedIterator_terminatesAfterLastValue() throws Exception
+    public void testUnbufferedIterator_terminatesAfterLastValue() throws Exception
     {
         Channel<Integer> channel = Channel.unbuffered();
         CountDownLatch consumed = new CountDownLatch(1);
@@ -241,7 +241,7 @@ public class ChannelIterableTest
     }
 
     @Test
-    public void testCloseableIterator_interruptedGet_yieldsOneTurnAndKeepsGoingUntilClosed() throws Exception
+    public void testIterator_interruptedGet_yieldsOneTurnAndKeepsGoingUntilClosed() throws Exception
     {
         Channel<Integer> channel = ChannelTestSupport.quiet(Channel.unbuffered());
         Iterator<Integer> it = channel.iterator();
@@ -278,8 +278,8 @@ public class ChannelIterableTest
         assertEquals(0, values.get(), "no real value was read");
     }
 
-@Test
-    public void testCloseableIterator_forEach_drainsAll()
+    @Test
+    public void testIterator_forEach_drainsAll()
     {
         BufferedChannel<Integer> channel = new BufferedChannel<>(2);
         channel.put(1);

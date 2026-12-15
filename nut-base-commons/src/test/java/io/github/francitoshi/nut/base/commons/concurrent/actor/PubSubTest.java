@@ -14,9 +14,12 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -114,7 +117,7 @@ class PubSubTest
         syncHub.<String>sub("t", e ->
         {
             throw boom;
-        });
+        },(ex)->{});
         syncHub.<String>sub("t", healthy1::add);
         syncHub.<String>sub("t", healthy2::add);
 
@@ -303,6 +306,158 @@ class PubSubTest
     void hubPub_unknownTopic_returnsNonNull()
     {
         assertNotNull(syncHub.pub("brand-new-topic"));
+    }
+
+    // -------------------------------------------------------------------------
+    // ActorHub.sub — onException hook (overload)
+    // -------------------------------------------------------------------------
+
+    /**
+     * On a synchronous hub the handler receives the failing subscriber's
+     * exception right away; the remaining subscribers are unaffected and
+     * nothing propagates to the publisher.
+     */
+    @Test
+    void hubSub_onExceptionHook_receivesSubscriberFailure_sync()
+    {
+        List<Exception> received = new ArrayList<>();
+        IllegalStateException boom = new IllegalStateException("boom");
+        List<String> healthy = new ArrayList<>();
+
+        syncHub.<String>sub("t", e ->
+        {
+            throw boom;
+        }, received::add);
+        syncHub.<String>sub("t", healthy::add);
+
+        assertDoesNotThrow(() -> syncHub.<String>pub("t").accept("event"));
+
+        assertEquals(1, received.size(), "the failure must reach the onException hook");
+        assertSame(boom, received.get(0));
+        assertEquals(Collections.singletonList("event"), healthy,
+                "delivery to the remaining subscribers must be unaffected");
+    }
+
+    /** Closing the subscription of a handled subscriber stops the deliveries and the handler calls. */
+    @Test
+    void hubSub_onExceptionHook_subscriptionClose_stopsDelivery()
+    {
+        List<Exception> received = new ArrayList<>();
+        Subscription<String> subscription = syncHub.<String>sub("t", e ->
+        {
+            throw new IllegalStateException("boom");
+        }, received::add);
+
+        assertDoesNotThrow(() -> syncHub.<String>pub("t").accept("a"));
+        assertEquals(1, received.size());
+
+        subscription.close();
+        syncHub.<String>pub("t").accept("b");
+
+        assertEquals(1, received.size(), "no handler call after the subscription is closed");
+    }
+
+    /**
+     * On a pool-backed hub the wrapped Actor carries the handler: the
+     * asynchronous failure reaches it, the healthy subscriber still receives,
+     * and nothing propagates to the publishing thread.
+     */
+    @Test
+    void hubSub_onExceptionHook_receivesSubscriberFailure_async() throws InterruptedException
+    {
+        CountDownLatch failed = new CountDownLatch(1);
+        CountDownLatch healthyDone = new CountDownLatch(1);
+        List<Exception> received = new CopyOnWriteArrayList<>();
+        List<Integer> healthy = new CopyOnWriteArrayList<>();
+        IllegalStateException boom = new IllegalStateException("boom");
+
+        asyncHub.<Integer>sub("t", e ->
+        {
+            throw boom;
+        }, ex ->
+        {
+            received.add(ex);
+            failed.countDown();
+        });
+        asyncHub.<Integer>sub("t", e ->
+        {
+            healthy.add(e);
+            healthyDone.countDown();
+        });
+
+        assertDoesNotThrow(() -> asyncHub.<Integer>pub("t").accept(7));
+
+        assertTrue(failed.await(5, TimeUnit.SECONDS), "the failure must reach the onException hook");
+        assertTrue(healthyDone.await(5, TimeUnit.SECONDS), "the healthy subscriber must still receive");
+        assertEquals(1, received.size());
+        assertSame(boom, received.get(0));
+        assertEquals(Collections.singletonList(7), healthy);
+    }
+
+    // -------------------------------------------------------------------------
+    // PubSub — onException hook (new constructor)
+    // -------------------------------------------------------------------------
+
+    /**
+     * The constructor's {@code onException} handler receives every subscriber
+     * failure; the delivery to the remaining subscribers stays isolated and
+     * nothing propagates to the publisher.
+     */
+    @Test
+    void pubSub_onExceptionHook_receivesSubscriberFailure()
+    {
+        ConcurrentHashMap<String, PubSub<?>> registry = new ConcurrentHashMap<>();
+        List<Exception> received = new ArrayList<>();
+        IllegalStateException boom = new IllegalStateException("boom");
+
+        PubSub<String> ps = new PubSub<>(registry, "t", received::add);
+        ps.addSubscriber(e ->
+        {
+            throw boom;
+        });
+        List<String> healthy = new ArrayList<>();
+        ps.addSubscriber((Consumer<String>) healthy::add);
+
+        assertDoesNotThrow(() -> ps.publish("event"));
+
+        assertEquals(1, received.size(), "the failure must reach the onException hook");
+        assertSame(boom, received.get(0));
+        assertEquals(Collections.singletonList("event"), healthy,
+                "delivery to the remaining subscribers must be unaffected");
+    }
+
+    /**
+     * A {@code null} onException falls back to the default handler (the one
+     * that logs, like the Actor default): the failure is still isolated and
+     * nothing propagates to the publisher.
+     */
+    @Test
+    void pubSub_nullOnException_fallsBackToDefault()
+    {
+        // the default handler logs the failure: silence the logger for the
+        // duration, the fallback path is what is under test
+        Logger logger = Logger.getLogger(PubSub.class.getName());
+        Level level = logger.getLevel();
+        logger.setLevel(Level.OFF);
+        try
+        {
+            ConcurrentHashMap<String, PubSub<?>> registry = new ConcurrentHashMap<>();
+            PubSub<String> ps = new PubSub<>(registry, "t", null);
+            ps.addSubscriber(e ->
+            {
+                throw new IllegalStateException("boom");
+            });
+            List<String> healthy = new ArrayList<>();
+            ps.addSubscriber((Consumer<String>) healthy::add);
+
+            assertDoesNotThrow(() -> ps.publish("event"));
+            assertEquals(Collections.singletonList("event"), healthy,
+                    "the default handler must keep the delivery isolated");
+        }
+        finally
+        {
+            logger.setLevel(level);
+        }
     }
 
     // -------------------------------------------------------------------------

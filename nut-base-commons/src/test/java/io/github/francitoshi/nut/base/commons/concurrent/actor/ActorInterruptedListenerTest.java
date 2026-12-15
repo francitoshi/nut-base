@@ -93,6 +93,11 @@ class ActorInterruptedListenerTest
                 {
                 }
             }, null, null);
+            // the producer is left waiting when the test shuts the hub down,
+            // so its accept dies with the expected IllegalStateException: a
+            // silent actor handler keeps that expected failure out of the
+            // test output (the interruption itself is asserted via the hub)
+            actor.setOnException(ex -> {});
             hub.setOnException(ex -> hubInterrupts.add((InterruptedException) ex));
 
             actor.accept(1); // the permanent worker parks inside receive()

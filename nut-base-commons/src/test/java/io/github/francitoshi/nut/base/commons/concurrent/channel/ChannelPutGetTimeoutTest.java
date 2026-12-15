@@ -317,10 +317,10 @@ public class ChannelPutGetTimeoutTest
         }
     }
 
-    // ── UnbufferedChannel ───────────────────────────────────
+    // ── UnbufferedChannel after close ───────────────────────
 
     @Nested
-    public class CloseableUnbuffered
+    public class UnbufferedAfterClose
     {
         @Test
         public void testGetZeroReturnsNullWhenEmpty() throws Exception
@@ -406,10 +406,10 @@ public class ChannelPutGetTimeoutTest
         }
     }
 
-    // ── BufferedChannel ─────────────────────────────────────
+    // ── BufferedChannel after close ─────────────────────────
 
     @Nested
-    public class CloseableBuffered
+    public class BufferedAfterClose
     {
         @Test
         public void testGetZeroReturnsNullWhenEmpty() throws Exception
@@ -527,10 +527,10 @@ public class ChannelPutGetTimeoutTest
         }
     }
 
-    // ── UnlimitedChannel ────────────────────────────────────
+    // ── UnlimitedChannel after close ────────────────────────
 
     @Nested
-    public class CloseableUnlimited
+    public class UnlimitedAfterClose
     {
         @Test
         public void testGetZeroReturnsNullWhenEmpty() throws Exception
@@ -653,7 +653,7 @@ public class ChannelPutGetTimeoutTest
         }
 
         @Test
-        public void testGetWithHugeTimeoutOnCloseableConflatedWaitsForValue() throws Exception
+        public void testGetWithHugeTimeoutOnConflatedWaitsForValue() throws Exception
         {
             ConflatedChannel<Integer> ch = new ConflatedChannel<>();
             Thread producer = new Thread(() ->

@@ -5,6 +5,8 @@
  */
 package io.github.francitoshi.nut.base.commons.concurrent;
 
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
@@ -102,24 +104,38 @@ public class GeneratorTest
     @Test
     public void testShutdownNow() throws InterruptedException
     {
-        Generator<Character> instance = letters(26, 20);
-        int count = 0;
-        for (Character ch : instance)
+        // the interrupted producer aborts with the expected
+        // IllegalStateException and the Generator logs it: the interruption
+        // is deliberate, so the logger is silenced for the duration instead
+        // of spilling the stack trace to the test output
+        Logger logger = Logger.getLogger(Generator.class.getName());
+        Level level = logger.getLevel();
+        logger.setLevel(Level.OFF);
+        try
         {
-            count++;
-            Thread.sleep(100);
-            instance.shutdownNow();
+            Generator<Character> instance = letters(26, 20);
+            int count = 0;
+            for (Character ch : instance)
+            {
+                count++;
+                Thread.sleep(100);
+                instance.shutdownNow();
+            }
+            assertEquals(1,count);
+            instance.reset();
+            count=0;
+            //run instance twice it should work
+            for (Character ch : instance)
+            {
+                count++;
+                instance.shutdownNow();
+            }
+            assertTrue(count>0);
         }
-        assertEquals(1,count);
-        instance.reset();
-        count=0;
-        //run instance twice it should work
-        for (Character ch : instance)
+        finally
         {
-            count++;
-            instance.shutdownNow();
+            logger.setLevel(level);
         }
-        assertTrue(count>0);
     }
     /**
      * Test of nesting loops

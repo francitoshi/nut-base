@@ -194,10 +194,10 @@ public class ChannelConflatedTest
         }
     }
 
-    // ── ConflatedChannel ────────────────────────────────────
+    // ── ConflatedChannel after close ────────────────────────
 
     @Nested
-    public class CloseableConflated
+    public class ConflatedAfterClose
     {
         @Test
         public void testPutGet() throws Exception
@@ -399,7 +399,7 @@ public class ChannelConflatedTest
         }
 
         @Test
-        public void testInterruptedGetClosesChannel() throws Exception
+        public void testInterruptedGetLeavesChannelOpen() throws Exception
         {
             ConflatedChannel<Integer> ch = ChannelTestSupport.quiet(new ConflatedChannel<>());
             CountDownLatch started = new CountDownLatch(1);

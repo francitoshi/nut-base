@@ -48,6 +48,10 @@ class ActorInterruptedChannelTest
     void interruptedProducerKeepsWaitingAndDeliversInOrder() throws Exception
     {
         ActorHub hub = new ActorHub(1, 2, 1_000);
+        // the interrupted wait for mailbox room is consumed by the framework
+        // and routed to the hub's onException, whose default handler logs it:
+        // install a silent one, the test asserts the consumption itself
+        hub.setOnException(ex -> {});
         CountDownLatch processing = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         List<Integer> received = new CopyOnWriteArrayList<>();
@@ -110,6 +114,8 @@ class ActorInterruptedChannelTest
     void interruptedBatchActorProducerKeepsWaitingAndAllBatchesFlush() throws Exception
     {
         ActorHub hub = new ActorHub(1, 2, 1_000);
+        // keep any framework-consumed interruption out of the test output
+        hub.setOnException(ex -> {});
         CountDownLatch forwarding = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         List<List<Integer>> batches = new CopyOnWriteArrayList<>();

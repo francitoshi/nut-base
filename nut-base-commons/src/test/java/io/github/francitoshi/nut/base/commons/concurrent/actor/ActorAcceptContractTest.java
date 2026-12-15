@@ -42,6 +42,10 @@ class ActorAcceptContractTest
     void acceptSurvivesAnInterruptedWaitForRoom() throws Exception
     {
         ActorHub hub = new ActorHub(1, 2, 1_000, true, true);
+        // the interrupted wait for mailbox room is consumed by the framework
+        // and routed to the hub's onException, whose default handler logs it:
+        // install a silent one, the test asserts the consumption itself
+        hub.setOnException(ex -> {});
         CountDownLatch processing = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         List<Integer> received = new CopyOnWriteArrayList<>();
@@ -59,8 +63,8 @@ class ActorAcceptContractTest
                 {
                     // the release below always arrives before the assertions
                 }
-            }, null, null);
-
+            }, ()-> {}, ex -> {});
+            
             actor.accept(1); // the permanent worker parks inside receive()
             assertTrue(processing.await(5, TimeUnit.SECONDS));
 
@@ -113,12 +117,12 @@ class ActorAcceptContractTest
     void acceptThrowsWhenTheExecutorRefusesTheWorker() throws Exception
     {
         ActorHub hub = new ActorHub(1, 2, 1_000, true, true);
+        // keep any framework-consumed interruption out of the test output
+        hub.setOnException(ex -> {});
         hub.shutdown(); // shut the pool down before any actor exists
         try
         {
-            Actor<Integer> actor = hub.actor(1, 0, m ->
-            {
-            });
+            Actor<Integer> actor = hub.actor(1, 0, m -> { }, () -> { }, ex -> { });
 
             // CallerRunsPolicy would silently discard the worker task and the
             // message with it; the guard must reject the accept instead.
@@ -150,6 +154,8 @@ class ActorAcceptContractTest
     void acceptSurvivesAFailingRushWorkerStart() throws Exception
     {
         ActorHub hub = new ActorHub(2, 4, 1_000);
+        // keep any framework-consumed interruption out of the test output
+        hub.setOnException(ex -> {});
         try
         {
             List<Integer> received = new CopyOnWriteArrayList<>();
@@ -220,6 +226,8 @@ class ActorAcceptContractTest
     {
         final CountDownLatch gate = new CountDownLatch(1);
         ActorHub hub = new ActorHub(2, 2, 1_000);
+        // keep any framework-consumed interruption out of the test output
+        hub.setOnException(ex -> {});
         try
         {
             CountDownLatch busy = new CountDownLatch(2);

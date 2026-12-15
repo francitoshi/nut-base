@@ -259,7 +259,7 @@ public abstract class Actor<M> implements Consumer<M>, Linkable
     @SuppressWarnings("unchecked")
     public Actor<M> sub(String topic)
     {
-        this.actorHub.sub(topic, this);
+        this.actorHub.sub(topic, this, (ex)-> {});
         return this;
     }
 
