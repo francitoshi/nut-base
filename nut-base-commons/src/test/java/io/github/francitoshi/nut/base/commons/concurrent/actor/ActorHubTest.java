@@ -8,6 +8,8 @@ package io.github.francitoshi.nut.base.commons.concurrent.actor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.Timeout.ThreadMode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -34,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code filter}, {@code broadcast}, {@code batch}, {@code pipeline}),
  * and {@code async}/{@code lazy}.
  */
+@Timeout(value = 10, threadMode = ThreadMode.SEPARATE_THREAD)
 class ActorHubTest
 {
     private ActorHub actorHub;

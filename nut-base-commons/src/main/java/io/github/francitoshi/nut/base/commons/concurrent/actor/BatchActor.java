@@ -316,7 +316,12 @@ public class BatchActor<T> extends LinkableActor<T, List<T>>
 
         BatchDrainer(ActorHub hub, int queueSize)
         {
-            super(hub, 1, queueSize);
+            // the batch loop counts accepted/pushed/forwarded on the
+            // inherited counters pair directly (push moves first→second,
+            // flushPending decrements the second and detects the zero
+            // crossing), so it needs the pair even though it is
+            // single-threaded
+            super(hub, 1, queueSize, true);
         }
 
         /**

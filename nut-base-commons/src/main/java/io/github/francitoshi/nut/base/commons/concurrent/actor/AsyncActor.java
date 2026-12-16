@@ -126,6 +126,29 @@ public abstract class AsyncActor<M> extends Actor<M>
 
     public AsyncActor(ActorHub actorHub, int threads, int queueSize)
     {
+        this(actorHub, threads, queueSize, false);
+    }
+
+    /**
+     * Full constructor for subclasses.
+     * <p>
+     * The single-worker fast path ({@code threads == 1}) counts pending
+     * messages on one plain {@link AtomicLong} instead of the
+     * {@link #counters} pair. A subclass that manages the pair by itself
+     * (counting accepted/pushed/forwarded on it directly, like
+     * {@link BatchActor.BatchDrainer} does) must pass {@code true} so the
+     * inherited machinery keeps using the pair: its own bookkeeping and the
+     * actor's would otherwise fight over the same word.
+     *
+     * @param actorHub     the hub the workers run on
+     * @param threads      the worker count
+     * @param queueSize    the mailbox capacity (0 = rendezvous)
+     * @param managesCountersExternally {@code true} when the subclass keeps
+     *        its own bookkeeping on {@link #counters} and needs the pair even
+     *        though it is single-threaded
+     */
+    protected AsyncActor(ActorHub actorHub, int threads, int queueSize, boolean managesCountersExternally)
+    {
         super(actorHub);
         this.threads = threads;
         if (queueSize == 0)
@@ -141,7 +164,7 @@ public abstract class AsyncActor<M> extends Actor<M>
         // interruption listener with the caught interruption and this actor.
         this.channel.setInterruptedExceptionListener(ex -> actorHub.handleException(ex));
         this.workerSlots = new Semaphore(threads);
-        this.singleWorker = threads == 1;
+        this.singleWorker = threads == 1 && !managesCountersExternally;
         this.processed = actorHub.processedCount();
         this.actorHub.registerActor(this);
     }
